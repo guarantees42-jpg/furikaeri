@@ -31,7 +31,19 @@
   textarea { width:100%; min-height:200px; resize:vertical; }
   .scores { display:flex; gap:8px; }
   .scores button { flex:1; padding:10px 0; }
-  .scores button[aria-pressed="true"] { background:var(--series); border-color:var(--series); color:#fff; font-weight:700; }
+  .diary-head { justify-content:space-between; align-items:center; margin-bottom:8px; }
+  .diary-head h2 { margin:0; }
+  .seg { display:inline-flex; }
+  .seg button { border-radius:0; }
+  .seg button:first-child { border-radius:6px 0 0 6px; }
+  .seg button:last-child { border-radius:0 6px 6px 0; border-left:0; }
+  .tools { align-items:center; margin-bottom:8px; }
+  label.check { display:flex; align-items:center; gap:4px; }
+  #ink { display:block; width:100%; background:var(--surface); border:1px solid var(--border); border-radius:6px;
+         touch-action:pan-y pinch-zoom; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; }
+  #ink.finger { touch-action:none; }
+  #more-lines { margin-top:8px; }
+  .scores button[aria-pressed="true"], .seg button[aria-pressed="true"] { background:var(--series); border-color:var(--series); color:#fff; font-weight:700; }
   .hint { font-size:.85rem; color:var(--ink2); margin:8px 0 0; }
   .chart { position:relative; }
   svg { display:block; width:100%; height:auto; overflow:visible; }
@@ -71,7 +83,26 @@
       <p class="hint">1：低い ～ 5：高い（選んだ数字をもう一度押すと取り消し）</p>
     </div>
     <div class="card">
-      <h2>日記</h2>
+      <div class="row diary-head">
+        <h2>日記</h2>
+        <div class="seg" role="group" aria-label="書き方">
+          <button type="button" id="mode-pen" aria-pressed="true">手書き</button>
+          <button type="button" id="mode-text" aria-pressed="false">キーボード</button>
+        </div>
+      </div>
+      <div id="pen-area">
+        <div class="row tools">
+          <div class="seg" role="group" aria-label="道具">
+            <button type="button" id="tool-pen" aria-pressed="true">ペン</button>
+            <button type="button" id="tool-erase" aria-pressed="false">消しゴム</button>
+          </div>
+          <button type="button" id="undo">元に戻す</button>
+          <button type="button" id="clear">全部消す</button>
+          <label class="check"><input type="checkbox" id="finger">指でも書く</label>
+        </div>
+        <canvas id="ink" aria-label="手書きの日記"></canvas>
+        <button type="button" id="more-lines">行を増やす</button>
+      </div>
       <textarea id="diary" aria-label="日記" placeholder="今日はどんな1日でしたか？"></textarea>
       <p class="hint" id="status" role="status">入力すると自動で保存されます。</p>
     </div>
@@ -154,6 +185,7 @@ function loadDay(date) {
   score = r.score || null;
   showScore();
   showDuration();
+  loadInk(date);
   $('status').textContent = readOnly
     ? '保存されているデータを読み込めないため、保存を停止しています。'
     : '入力すると自動で保存されます。';
@@ -182,6 +214,239 @@ function shiftDay(step) {
 }
 $('prev-day').onclick = () => shiftDay(-1);
 $('next-day').onclick = () => shiftDay(1);
+
+/* ---- 手書き日記 ---- */
+// 座標は横幅1000の論理座標で保存し、画面幅に合わせて拡大縮小する
+const LW = 1000, GAP = 56, TOP = 24, INK_LINES = 12;
+const canvas = $('ink'), ctx = canvas.getContext('2d');
+let ink = { lines: INK_LINES, strokes: [] };   // strokes: [x, y, 筆圧, x, y, 筆圧, ...] の配列
+let undoStack = [], tool = 'pen', active = null, scale = 1, inkLoadedFor = null;
+
+function pref(key, value) {
+  try {
+    if (value === undefined) return localStorage.getItem(key);
+    localStorage.setItem(key, value);
+  } catch (e) { return null; }
+}
+
+// 手書きは容量が大きいので IndexedDB に保存する
+const inkDB = new Promise((res, rej) => {
+  const r = indexedDB.open('furikaeri-ink', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('ink');
+  r.onsuccess = () => res(r.result);
+  r.onerror = () => rej(r.error);
+});
+inkDB.catch(() => {});
+function inkStore(mode, fn) {
+  return inkDB.then(db => new Promise((res, rej) => {
+    const tx = db.transaction('ink', mode);
+    const req = fn(tx.objectStore('ink'));
+    tx.oncomplete = () => res(req && req.result);
+    tx.onerror = () => rej(tx.error);
+  }));
+}
+const getInk = date => inkStore('readonly', s => s.get(date));
+const putInk = (date, v) => inkStore('readwrite', s => (v ? s.put(v, date) : s.delete(date)));
+function allInk() {
+  return inkDB.then(db => new Promise((res, rej) => {
+    const out = {};
+    const tx = db.transaction('ink');
+    tx.objectStore('ink').openCursor().onsuccess = e => {
+      const c = e.target.result;
+      if (c) { out[c.key] = c.value; c.continue(); }
+    };
+    tx.oncomplete = () => res(out);
+    tx.onerror = () => rej(tx.error);
+  }));
+}
+
+const inkHeight = () => TOP + ink.lines * GAP + GAP / 2;
+const penWidth = p => 1.6 + p * 0.35;
+const colors = () => {
+  const css = getComputedStyle(document.documentElement);
+  return { line: css.getPropertyValue('--axis'), ink: css.getPropertyValue('--ink') };
+};
+
+function layoutInk() {
+  const w = canvas.clientWidth;
+  if (!w) return;
+  scale = w / LW;
+  const h = inkHeight() * scale, dpr = window.devicePixelRatio || 1;
+  canvas.style.height = `${h}px`;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  ctx.setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0);
+  redrawInk();
+}
+function redrawInk() {
+  const c = colors();
+  ctx.clearRect(0, 0, LW, inkHeight());
+  ctx.strokeStyle = c.line;
+  ctx.lineWidth = 1 / scale;
+  ctx.beginPath();
+  for (let i = 1; i <= ink.lines; i++) {
+    const y = TOP + i * GAP;
+    ctx.moveTo(16, y);
+    ctx.lineTo(LW - 16, y);
+  }
+  ctx.stroke();
+  ctx.strokeStyle = c.ink;
+  ink.strokes.forEach(s => drawSegments(s, 0));
+}
+function drawSegments(s, from) {
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const n = s.length / 3;
+  if (n === 1) {
+    ctx.beginPath();
+    ctx.lineWidth = penWidth(s[2]);
+    ctx.moveTo(s[0], s[1]);
+    ctx.lineTo(s[0] + 0.1, s[1]);
+    ctx.stroke();
+    return;
+  }
+  for (let i = Math.max(1, from); i < n; i++) {
+    ctx.beginPath();
+    ctx.lineWidth = penWidth(s[i * 3 + 2]);
+    ctx.moveTo(s[i * 3 - 3], s[i * 3 - 2]);
+    ctx.lineTo(s[i * 3], s[i * 3 + 1]);
+    ctx.stroke();
+  }
+}
+
+function loadInk(date) {
+  inkLoadedFor = null;
+  active = null;
+  undoStack = [];
+  ink = { lines: INK_LINES, strokes: [] };
+  layoutInk();
+  getInk(date).then(v => {
+    if (current !== date) return;
+    if (v) ink = { lines: v.lines, strokes: v.strokes };
+    inkLoadedFor = date;
+    layoutInk();
+  }).catch(() => { $('status').textContent = '手書きのデータを読み込めないため、手書きは使えません。'; });
+}
+function saveInk() {
+  const date = current;
+  const keep = ink.strokes.length || ink.lines !== INK_LINES;
+  putInk(date, keep ? { lines: ink.lines, strokes: ink.strokes } : null)
+    .then(() => { if (current === date) $('status').textContent = '保存しました。'; })
+    .catch(() => { $('status').textContent = '手書きを保存できませんでした。'; });
+}
+const ready = () => inkLoadedFor === current;
+
+function toLogical(e) {
+  const rect = canvas.getBoundingClientRect();
+  const r = v => Math.round(v * 10) / 10;
+  return [r((e.clientX - rect.left) / scale), r((e.clientY - rect.top) / scale)];
+}
+const pressureOf = e => (e.pointerType === 'pen' ? Math.max(1, Math.round(e.pressure * 9)) : 5);
+function hits(s, x, y) {
+  for (let i = 0; i < s.length; i += 3) {
+    if ((s[i] - x) ** 2 + (s[i + 1] - y) ** 2 < 18 ** 2) return true;
+  }
+  return false;
+}
+function canDraw(e) {
+  if (e.pointerType === 'touch') return $('finger').checked;
+  if (e.pointerType === 'mouse') return e.button === 0;
+  return true;   // Apple Pencil などのペン
+}
+function handlePoint(e) {
+  const [x, y] = toLogical(e);
+  if (!active.stroke) {
+    const before = ink.strokes.length;
+    ink.strokes = ink.strokes.filter(s => !hits(s, x, y));
+    if (ink.strokes.length !== before) { active.changed = true; redrawInk(); }
+    return;
+  }
+  const s = active.stroke;
+  s.push(x, y, pressureOf(e));
+  ctx.strokeStyle = active.color;
+  drawSegments(s, s.length / 3 - 1);
+  active.changed = true;
+}
+function snapshot() {
+  undoStack.push(ink.strokes.slice());
+  if (undoStack.length > 50) undoStack.shift();
+}
+
+canvas.addEventListener('pointerdown', e => {
+  if (active || !ready() || !canDraw(e)) return;
+  e.preventDefault();
+  canvas.setPointerCapture(e.pointerId);
+  snapshot();
+  active = { id: e.pointerId, stroke: tool === 'pen' ? [] : null, changed: false, color: colors().ink };
+  if (active.stroke) ink.strokes.push(active.stroke);
+  handlePoint(e);
+});
+canvas.addEventListener('pointermove', e => {
+  if (!active || e.pointerId !== active.id) return;
+  e.preventDefault();
+  const list = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+  (list.length ? list : [e]).forEach(handlePoint);
+});
+function endStroke(e) {
+  if (!active || e.pointerId !== active.id) return;
+  const changed = active.changed;
+  active = null;
+  if (changed) saveInk(); else undoStack.pop();
+}
+canvas.addEventListener('pointerup', endStroke);
+canvas.addEventListener('pointercancel', endStroke);
+// iPad で Apple Pencil を当てたときに画面がスクロールしないようにする
+const blockTouch = e => {
+  if ($('finger').checked || [...e.changedTouches].some(t => t.touchType === 'stylus')) e.preventDefault();
+};
+canvas.addEventListener('touchstart', blockTouch, { passive: false });
+canvas.addEventListener('touchmove', blockTouch, { passive: false });
+
+function setTool(t) {
+  tool = t;
+  $('tool-pen').setAttribute('aria-pressed', String(t === 'pen'));
+  $('tool-erase').setAttribute('aria-pressed', String(t === 'erase'));
+}
+$('tool-pen').onclick = () => setTool('pen');
+$('tool-erase').onclick = () => setTool('erase');
+$('undo').onclick = () => {
+  if (!ready() || !undoStack.length) return;
+  ink.strokes = undoStack.pop();
+  redrawInk();
+  saveInk();
+};
+$('clear').onclick = () => {
+  if (!ready() || !ink.strokes.length || !confirm('この日の手書きをすべて消しますか？（「元に戻す」で戻せます）')) return;
+  snapshot();
+  ink.strokes = [];
+  redrawInk();
+  saveInk();
+};
+$('more-lines').onclick = () => {
+  if (!ready()) return;
+  ink.lines += 6;
+  layoutInk();
+  saveInk();
+};
+$('finger').checked = pref('furikaeri-finger') === '1';
+canvas.classList.toggle('finger', $('finger').checked);
+$('finger').addEventListener('change', e => {
+  canvas.classList.toggle('finger', e.target.checked);
+  pref('furikaeri-finger', e.target.checked ? '1' : '0');
+});
+
+function setMode(m) {
+  $('pen-area').hidden = m !== 'pen';
+  $('diary').hidden = m === 'pen';
+  $('mode-pen').setAttribute('aria-pressed', String(m === 'pen'));
+  $('mode-text').setAttribute('aria-pressed', String(m !== 'pen'));
+  pref('furikaeri-mode', m);
+  if (m === 'pen') layoutInk();
+}
+$('mode-pen').onclick = () => setMode('pen');
+$('mode-text').onclick = () => setMode('text');
+setMode(pref('furikaeri-mode') || (matchMedia('(pointer: coarse)').matches ? 'pen' : 'text'));
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', redrawInk);
 
 /* ---- グラフページ ---- */
 let month = current.slice(0, 7);
@@ -283,8 +548,11 @@ $('month').addEventListener('change', e => { if (e.target.value) { month = e.tar
 
 /* ---- バックアップ ---- */
 $('export').onclick = async () => {
+  let inkAll;
+  try { inkAll = await allInk(); }
+  catch (err) { $('backup-status').textContent = '手書きのデータを読み込めないため、書き出せませんでした。'; return; }
   const name = `furikaeri-${toDateStr(new Date())}.json`;
-  const file = new File([JSON.stringify(data, null, 2)], name, { type: 'application/json' });
+  const file = new File([JSON.stringify({ version: 2, days: data, ink: inkAll })], name, { type: 'application/json' });
   // スマホでは共有メニューから保存先を選ぶ
   if (matchMedia('(pointer: coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) {
     try { await navigator.share({ files: [file] }); return; }
@@ -302,14 +570,26 @@ $('file').addEventListener('change', async e => {
   if (!file) return;
   try {
     const loaded = JSON.parse(await file.text());
+    // version 2 は { days, ink }、それより前は日付ごとの記録だけ
+    const v2 = loaded && loaded.version === 2;
+    const days = v2 ? loaded.days : loaded;
+    const inkIn = (v2 && loaded.ink) || {};
+    const isDate = d => /^\d{4}-\d{2}-\d{2}$/.test(d);
     const time = t => t === '' || /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
-    const valid = loaded && Object.entries(loaded).every(([d, r]) =>
-      /^\d{4}-\d{2}-\d{2}$/.test(d) && r && time(r.bed) && time(r.wake) &&
-      [null, 1, 2, 3, 4, 5].includes(r.score) && typeof r.diary === 'string');
+    const valid = days && typeof days === 'object' && Object.entries(days).every(([d, r]) =>
+      isDate(d) && r && time(r.bed) && time(r.wake) &&
+      [null, 1, 2, 3, 4, 5].includes(r.score) && typeof r.diary === 'string') &&
+      typeof inkIn === 'object' && Object.entries(inkIn).every(([d, v]) =>
+      isDate(d) && v && Number.isInteger(v.lines) && v.lines > 0 && v.lines <= 1000 &&
+      Array.isArray(v.strokes) && v.strokes.every(s => Array.isArray(s) && s.length > 0 && s.length % 3 === 0 && s.every(Number.isFinite)));
     if (!valid) throw new Error('invalid');
     if (!confirm('同じ日付の記録は、ファイルの内容で上書きされます。読み込みますか？')) return;
-    Object.assign(data, loaded);
-    $('backup-status').textContent = persist() ? '読み込みました。' : '保存できませんでした。';
+    Object.assign(data, days);
+    let ok = persist();
+    for (const [d, v] of Object.entries(inkIn)) {
+      try { await putInk(d, { lines: v.lines, strokes: v.strokes }); } catch (err) { ok = false; }
+    }
+    $('backup-status').textContent = ok ? '読み込みました。' : '一部を保存できませんでした。';
     renderGraphs();
   } catch (err) {
     $('backup-status').textContent = 'このファイルは読み込めませんでした。';
@@ -328,7 +608,7 @@ function route() {
   if (graph) renderGraphs(); else loadDay(current);
 }
 window.addEventListener('hashchange', route);
-window.addEventListener('resize', () => { if (!$('page-graph').hidden) renderGraphs(); });
+window.addEventListener('resize', () => { if (!$('page-graph').hidden) renderGraphs(); else layoutInk(); });
 route();
 
 /* ---- スマホアプリ化 ---- */
