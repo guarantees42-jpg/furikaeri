@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>1日の振り返り</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#2a78d6">
+<meta name="apple-mobile-web-app-title" content="振り返り">
+<style>
+  :root { color-scheme: light; --page:#f9f9f7; --surface:#fcfcfb; --ink:#0b0b0b; --ink2:#52514e; --muted:#898781; --grid:#e1e0d9; --axis:#c3c2b7; --series:#2a78d6; --border:rgba(11,11,11,.12); }
+  @media (prefers-color-scheme: dark) {
+    :root { color-scheme: dark; --page:#0d0d0d; --surface:#1a1a19; --ink:#fff; --ink2:#c3c2b7; --muted:#898781; --grid:#2c2c2a; --axis:#383835; --series:#3987e5; --border:rgba(255,255,255,.12); }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--page); color:var(--ink); font-family:system-ui,-apple-system,"Segoe UI","Yu Gothic UI",sans-serif; line-height:1.6; }
+  main { max-width:760px; margin:0 auto; padding:20px 16px 48px; }
+  h1 { font-size:1.4rem; margin:0 0 12px; }
+  h2 { font-size:1rem; margin:0 0 8px; }
+  nav { display:flex; gap:4px; border-bottom:1px solid var(--border); margin-bottom:16px; }
+  nav a { padding:8px 16px; color:var(--ink2); text-decoration:none; border-bottom:3px solid transparent; }
+  nav a[aria-current="page"] { color:var(--ink); border-bottom-color:var(--series); font-weight:600; }
+  .card { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:16px; }
+  .row { display:flex; flex-wrap:wrap; gap:12px; align-items:end; }
+  .nav-row { align-items:center; justify-content:center; margin-bottom:16px; }
+  label { display:block; font-size:.9rem; color:var(--ink2); }
+  input, textarea, button { font:inherit; color:var(--ink); background:var(--surface); border:1px solid var(--axis); border-radius:6px; padding:6px 10px; }
+  button { cursor:pointer; }
+  textarea { width:100%; min-height:200px; resize:vertical; }
+  .scores { display:flex; gap:8px; }
+  .scores button { flex:1; padding:10px 0; }
+  .scores button[aria-pressed="true"] { background:var(--series); border-color:var(--series); color:#fff; font-weight:700; }
+  .hint { font-size:.85rem; color:var(--ink2); margin:8px 0 0; }
+  .chart { position:relative; }
+  svg { display:block; width:100%; height:auto; overflow:visible; }
+  svg text { fill:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
+  .tip { position:absolute; pointer-events:none; background:var(--surface); border:1px solid var(--axis); border-radius:6px; padding:4px 8px; font-size:.85rem; white-space:nowrap; transform:translate(-50%,-125%); }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--grid); }
+  summary { cursor:pointer; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>1日の振り返り</h1>
+  <nav>
+    <a href="#record" id="tab-record">記録</a>
+    <a href="#graph" id="tab-graph">グラフ</a>
+  </nav>
+
+  <section id="page-record">
+    <div class="row nav-row">
+      <button type="button" id="prev-day" aria-label="前の日">◀</button>
+      <input type="date" id="date" aria-label="日付">
+      <button type="button" id="next-day" aria-label="次の日">▶</button>
+    </div>
+    <div class="card">
+      <h2>睡眠</h2>
+      <div class="row">
+        <label>就寝時間（前の晩）<br><input type="time" id="bed"></label>
+        <label>起床時間（この日の朝）<br><input type="time" id="wake"></label>
+      </div>
+      <p class="hint" id="duration"></p>
+    </div>
+    <div class="card">
+      <h2>充実度</h2>
+      <div class="scores" id="scores"></div>
+      <p class="hint">1：低い ～ 5：高い（選んだ数字をもう一度押すと取り消し）</p>
+    </div>
+    <div class="card">
+      <h2>日記</h2>
+      <textarea id="diary" aria-label="日記" placeholder="今日はどんな1日でしたか？"></textarea>
+      <p class="hint" id="status" role="status">入力すると自動で保存されます。</p>
+    </div>
+  </section>
+
+  <section id="page-graph" hidden>
+    <div class="row nav-row">
+      <button type="button" id="prev-month" aria-label="前の月">◀</button>
+      <input type="month" id="month" aria-label="表示する月">
+      <button type="button" id="next-month" aria-label="次の月">▶</button>
+    </div>
+    <div class="card">
+      <h2>睡眠時間（時間）</h2>
+      <div class="chart" id="sleep-chart"></div>
+      <p class="hint" id="sleep-avg"></p>
+    </div>
+    <div class="card">
+      <h2>充実度（5段階）</h2>
+      <div class="chart" id="score-chart"></div>
+      <p class="hint" id="score-avg"></p>
+    </div>
+    <details class="card">
+      <summary>表で見る</summary>
+      <table><thead><tr><th>日付</th><th>睡眠時間</th><th>充実度</th></tr></thead><tbody id="table"></tbody></table>
+    </details>
+    <div class="card">
+      <h2>バックアップ</h2>
+      <div class="row">
+        <button type="button" id="export">ファイルに書き出す</button>
+        <button type="button" id="import">ファイルから読み込む</button>
+        <input type="file" id="file" accept=".json,application/json" hidden>
+      </div>
+      <p class="hint" id="backup-status">記録はこのブラウザの中に保存されています。ときどき書き出しておくと安心です。</p>
+    </div>
+  </section>
+</main>
+
+<script>
+const KEY = 'furikaeri-v1';
+const $ = id => document.getElementById(id);
+const pad = n => String(n).padStart(2, '0');
+const toDateStr = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+let data = {};
+let readOnly = false;
+try { data = JSON.parse(localStorage.getItem(KEY)) || {}; }
+catch (e) { readOnly = true; }   // 読めないデータは上書きしない
+
+function persist() {
+  if (readOnly) return false;
+  try { localStorage.setItem(KEY, JSON.stringify(data)); return true; }
+  catch (e) { return false; }
+}
+
+function sleepMinutes(r) {
+  if (!r || !r.bed || !r.wake) return null;
+  const min = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  return (min(r.wake) - min(r.bed) + 1440) % 1440;
+}
+const formatMinutes = m => `${Math.floor(m / 60)}時間${pad(m % 60)}分`;
+
+/* ---- 記録ページ ---- */
+let current = toDateStr(new Date());
+let score = null;
+
+function showScore() {
+  [...$('scores').children].forEach((b, i) => b.setAttribute('aria-pressed', String(score === i + 1)));
+}
+function showDuration() {
+  const m = sleepMinutes({ bed: $('bed').value, wake: $('wake').value });
+  $('duration').textContent = m === null ? '両方入力すると睡眠時間が表示されます。' : `睡眠時間：${formatMinutes(m)}`;
+}
+function loadDay(date) {
+  current = date;
+  const r = data[date] || {};
+  $('date').value = date;
+  $('bed').value = r.bed || '';
+  $('wake').value = r.wake || '';
+  $('diary').value = r.diary || '';
+  score = r.score || null;
+  showScore();
+  showDuration();
+  $('status').textContent = readOnly
+    ? '保存されているデータを読み込めないため、保存を停止しています。'
+    : '入力すると自動で保存されます。';
+}
+function saveDay() {
+  const r = { bed: $('bed').value, wake: $('wake').value, score, diary: $('diary').value };
+  if (r.bed || r.wake || r.score || r.diary) data[current] = r;
+  else delete data[current];
+  showDuration();
+  $('status').textContent = persist() ? '保存しました。' : '保存できませんでした。';
+}
+
+for (let n = 1; n <= 5; n++) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = n;
+  b.onclick = () => { score = score === n ? null : n; showScore(); saveDay(); };
+  $('scores').append(b);
+}
+['bed', 'wake', 'diary'].forEach(id => $(id).addEventListener('input', saveDay));
+$('date').addEventListener('change', e => { if (e.target.value) loadDay(e.target.value); });
+function shiftDay(step) {
+  const d = new Date(current + 'T00:00');
+  d.setDate(d.getDate() + step);
+  loadDay(toDateStr(d));
+}
+$('prev-day').onclick = () => shiftDay(-1);
+$('next-day').onclick = () => shiftDay(1);
+
+/* ---- グラフページ ---- */
+let month = current.slice(0, 7);
+
+function el(name, attrs, text) {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', name);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function drawChart(box, values, { min, max, step, format, label }) {
+  box.textContent = '';
+  const W = Math.max(box.clientWidth, 280), H = 220, L = 28, R = 8, T = 10, B = 24;
+  const days = values.length;
+  const x = i => L + 6 + i * (W - L - R - 12) / (days - 1);
+  const y = v => T + (max - v) * (H - T - B) / (max - min);
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': label });
+
+  for (let v = min; v <= max; v += step) {
+    svg.append(el('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: v === min ? 'var(--axis)' : 'var(--grid)' }));
+    svg.append(el('text', { x: L - 8, y: y(v) + 4, 'text-anchor': 'end' }, v));
+  }
+  for (let i = 0; i < days; i++) {
+    if (i === 0 || (i + 1) % 5 === 0) svg.append(el('text', { x: x(i), y: H - 6, 'text-anchor': 'middle' }, i + 1));
+  }
+
+  // 記録がない日は線をつなげない
+  let path = '', pen = 'M';
+  values.forEach((v, i) => {
+    if (v === null) { pen = 'M'; return; }
+    path += `${pen}${x(i)},${y(v)}`;
+    pen = 'L';
+  });
+  svg.append(el('path', { d: path, fill: 'none', stroke: 'var(--series)', 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+  values.forEach((v, i) => {
+    if (v !== null) svg.append(el('circle', { cx: x(i), cy: y(v), r: 4, fill: 'var(--series)', stroke: 'var(--surface)', 'stroke-width': 2 }));
+  });
+
+  const cross = el('line', { y1: T, y2: H - B, stroke: 'var(--axis)', visibility: 'hidden' });
+  svg.append(cross);
+  const tip = document.createElement('div');
+  tip.className = 'tip';
+  tip.hidden = true;
+
+  svg.addEventListener('pointermove', e => {
+    const rect = svg.getBoundingClientRect();
+    const px = (e.clientX - rect.left) * W / rect.width;
+    const i = Math.min(days - 1, Math.max(0, Math.round((px - x(0)) / (x(1) - x(0)))));
+    const v = values[i];
+    cross.setAttribute('x1', x(i));
+    cross.setAttribute('x2', x(i));
+    cross.setAttribute('visibility', 'visible');
+    tip.textContent = `${i + 1}日：${v === null ? '記録なし' : format(v)}`;
+    tip.style.left = `${Math.min(W - 60, Math.max(60, x(i))) * rect.width / W}px`;
+    tip.style.top = `${y(v === null ? (min + max) / 2 : v) * rect.height / H}px`;
+    tip.hidden = false;
+  });
+  svg.addEventListener('pointerleave', () => { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); });
+  box.append(svg, tip);
+}
+
+function renderGraphs() {
+  $('month').value = month;
+  const [yy, mm] = month.split('-').map(Number);
+  const days = new Date(yy, mm, 0).getDate();
+  const records = Array.from({ length: days }, (_, i) => data[`${month}-${pad(i + 1)}`]);
+  const sleep = records.map(r => { const m = sleepMinutes(r); return m === null ? null : m / 60; });
+  const scores = records.map(r => (r && r.score) || null);
+  const hours = v => formatMinutes(Math.round(v * 60));
+
+  const top = Math.max(12, Math.ceil(Math.max(0, ...sleep) / 3) * 3);
+  drawChart($('sleep-chart'), sleep, { min: 0, max: top, step: 3, format: hours, label: `${yy}年${mm}月の睡眠時間` });
+  drawChart($('score-chart'), scores, { min: 1, max: 5, step: 1, format: v => `${v} / 5`, label: `${yy}年${mm}月の充実度` });
+
+  const average = (list, format) => {
+    const f = list.filter(v => v !== null);
+    return f.length ? `平均：${format(f.reduce((a, b) => a + b, 0) / f.length)}（${f.length}日分）` : 'この月の記録はまだありません。';
+  };
+  $('sleep-avg').textContent = average(sleep, hours);
+  $('score-avg').textContent = average(scores, v => v.toFixed(1));
+
+  $('table').textContent = '';
+  records.forEach((r, i) => {
+    const tr = $('table').insertRow();
+    [`${mm}/${i + 1}`, sleep[i] === null ? '－' : hours(sleep[i]), scores[i] ?? '－']
+      .forEach(t => { tr.insertCell().textContent = t; });
+  });
+}
+
+function shiftMonth(step) {
+  const [yy, mm] = month.split('-').map(Number);
+  month = toDateStr(new Date(yy, mm - 1 + step, 1)).slice(0, 7);
+  renderGraphs();
+}
+$('prev-month').onclick = () => shiftMonth(-1);
+$('next-month').onclick = () => shiftMonth(1);
+$('month').addEventListener('change', e => { if (e.target.value) { month = e.target.value; renderGraphs(); } });
+
+/* ---- バックアップ ---- */
+$('export').onclick = async () => {
+  const name = `furikaeri-${toDateStr(new Date())}.json`;
+  const file = new File([JSON.stringify(data, null, 2)], name, { type: 'application/json' });
+  // スマホでは共有メニューから保存先を選ぶ
+  if (matchMedia('(pointer: coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; }
+    catch (err) { if (err.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+};
+$('import').onclick = () => $('file').click();
+$('file').addEventListener('change', async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    const loaded = JSON.parse(await file.text());
+    const time = t => t === '' || /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+    const valid = loaded && Object.entries(loaded).every(([d, r]) =>
+      /^\d{4}-\d{2}-\d{2}$/.test(d) && r && time(r.bed) && time(r.wake) &&
+      [null, 1, 2, 3, 4, 5].includes(r.score) && typeof r.diary === 'string');
+    if (!valid) throw new Error('invalid');
+    if (!confirm('同じ日付の記録は、ファイルの内容で上書きされます。読み込みますか？')) return;
+    Object.assign(data, loaded);
+    $('backup-status').textContent = persist() ? '読み込みました。' : '保存できませんでした。';
+    renderGraphs();
+  } catch (err) {
+    $('backup-status').textContent = 'このファイルは読み込めませんでした。';
+  } finally {
+    e.target.value = '';
+  }
+});
+
+/* ---- ページ切り替え ---- */
+function route() {
+  const graph = location.hash === '#graph';
+  $('page-record').hidden = graph;
+  $('page-graph').hidden = !graph;
+  $(graph ? 'tab-graph' : 'tab-record').setAttribute('aria-current', 'page');
+  $(graph ? 'tab-record' : 'tab-graph').removeAttribute('aria-current');
+  if (graph) renderGraphs(); else loadDay(current);
+}
+window.addEventListener('hashchange', route);
+window.addEventListener('resize', () => { if (!$('page-graph').hidden) renderGraphs(); });
+route();
+
+/* ---- スマホアプリ化 ---- */
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+// 日をまたいでアプリに戻ったとき、「今日」を見ていた場合は新しい今日に切り替える
+let openedOn = toDateStr(new Date());
+document.addEventListener('visibilitychange', () => {
+  const today = toDateStr(new Date());
+  if (document.hidden || today === openedOn) return;
+  if (current === openedOn) { current = today; month = today.slice(0, 7); route(); }
+  openedOn = today;
+});
+</script>
+</body>
+</html>
